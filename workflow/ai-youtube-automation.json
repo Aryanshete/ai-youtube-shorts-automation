@@ -1,0 +1,752 @@
+{
+  "name": "AI YouTube Shorts Automation",
+  "nodes": [
+    {
+      "parameters": {
+        "functionCode": "let title = $json.title || \"\";\n\n// remove extra parts\ntitle = title.replace(/\\|.*$/, \"\");\ntitle = title.replace(/-.*$/, \"\");\ntitle = title.replace(/\\[.*?\\]/g, \"\");\n\n// trim + shorten\ntitle = title.trim().split(\" \").slice(0, 10).join(\" \");\n\nreturn [\n  {\n    json: {\n      topic: title\n    }\n  }\n];"
+      },
+      "id": "79730318-d22a-4975-9d5e-ac8ee1f0750c",
+      "name": "Extract Topic",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        -1408,
+        2176
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "let topic = $json.topic;\n\n// remove site names\ntopic = topic.replace(/\\|.*$/,\"\");\n\n// remove extra spaces\ntopic = topic.trim();\n\nreturn [\n{\n json:{\n   topic: topic\n }\n}\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1136,
+        2176
+      ],
+      "id": "5f2a2a02-794d-4c29-8217-1b73f50b40a6",
+      "name": "clean topic"
+    },
+    {
+      "parameters": {
+        "jsCode": "// get raw response from LLM\nconst raw = $json.choices[0].message.content;\n\nlet cleaned = raw.replace(/```json/g, \"\").replace(/```/g, \"\");\ncleaned = cleaned.replace(/\\r/g, \"\");\nconst parsed = JSON.parse(cleaned);\n\nfunction enhanceVoice(text) {\n  return text\n    .replace(/(\\.\\.\\.\\s*){2,}/g, \"... \")\n    .replace(/([.!?])\\s+/g, \"$1\\n\")\n    .split(\"\\n\")\n    .map(line => line.trim())\n    .filter(line => line.length > 10)\n    .map((line, index) => {\n      line = line.charAt(0).toUpperCase() + line.slice(1);\n      const mod = index % 4;\n      if (mod === 0) return line + \"...\";\n      if (mod === 1) return line + \" ...\";\n      if (mod === 2) return line + \"... ...\";\n      return line + \"...\";\n    })\n    .join(\" \");\n}\n\nlet hook = parsed.hook || \"\";\nhook = hook.replace(/[.!]/g, \"\").toUpperCase().trim();\nhook += hook.length < 40 ? \"... ...\" : \"...\";\n\nlet script = parsed.script || \"\";\nif (typeof script !== \"string\") {\n  script = JSON.stringify(script || \"\");\n}\n\nscript = script\n  .replace(/(\\.\\.\\.\\s*)+/g, \"... \")\n  .replace(/\\s+/g, \" \")\n  .replace(/,\\s+/g, \", \");\n\nscript = script.replace(\n  /\\b(all|everything|important|shocking|breaking|never|only)\\b/gi,\n  word => word.toUpperCase() + \"!\"\n);\n\nscript = enhanceVoice(script);\n\nlet cta = parsed.cta || \"\";\ncta = cta.replace(/(\\.\\.\\.\\s*)+/g, \"... \").trim();\nif (!cta.endsWith(\"...\")) {\n  cta += \"...\";\n}\n\nreturn [\n  {\n    json: {\n      hook,\n      script,\n      cta\n    }\n  }\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -752,
+        2176
+      ],
+      "id": "c8e798c0-288d-4ae1-bb9f-9ed656d629eb",
+      "name": "parse script"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer {{$env.GROQ_API_KEY}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json"
+      }
+    },
+    {
+      "parameters": {
+        "jsonBody": "={\n  \"model\": \"llama-3.1-8b-instant\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You generate short, realistic stock video search queries.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Convert this into a stock video search query.\\n\\nScene: {{$json.scene}}\\n\\nInstructions:\\n- Identify main domain\\n- Keep all outputs visually consistent with the same domain\\n- Prefer similar environments across scenes\\n- Use real, filmable visuals only\\n- Format: subject + environment + action\\n- Max 8-10 words\\n- No quotes\\n\\nReturn ONLY the query.\"\n    }\n  ],\n  \"temperature\": 0.4\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        272,
+        2176
+      ],
+      "id": "84033e03-ed76-4855-b0b7-537fcb8df157",
+      "name": "generate visual prompts"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "debd6c14-ce7c-409a-b508-d0bb6805d7e4",
+              "name": "visual_prompt",
+              "value": "={{$json.choices[0].message.content}}",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        480,
+        2176
+      ],
+      "id": "928380aa-e89f-4a61-9eed-0497d3ae9f91",
+      "name": "extract visual prompt"
+    },
+    {
+      "parameters": {
+        "functionCode": "const allVideos = [];\n\nfor (const item of items) {\n  const videos = item.json.videos || [];\n  \n  for (const video of videos) {\n    const hdFile = video.video_files.find(f => \n      f.width === 1080 && f.height === 1920\n    ) || video.video_files.find(f => \n      f.width === 1080\n    ) || video.video_files[0];\n    \n    allVideos.push({\n      json: {\n        video_url: hdFile.link\n      }\n    });\n  }\n}\n\nreturn allVideos;"
+      },
+      "id": "772e26fb-3259-4ddc-9b0d-69c2f5775cfe",
+      "name": "extract video",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [
+        832,
+        2192
+      ],
+      "executeOnce": false
+    },
+    {
+      "parameters": {
+        "jsCode": "// Get all video URLs\nconst videoItems = $('extract video').all();\nconst audioDuration = $('get duration').first().json.duration;\n\nif (!audioDuration || videoItems.length === 0) {\n  throw new Error(\"Missing duration or video items\");\n}\n\nconst audioUrl = $('upload audio').first().json.data.url\n  .replace('tmpfiles.org/', 'tmpfiles.org/dl/');\n\nconst clipDuration = audioDuration / videoItems.length;\n\nconst clips = videoItems.map((item, i) => ({\n  asset: {\n    type: \"video\",\n    src: item.json.video_url,\n    trim: 0,\n    volume: 0\n  },\n  start: i * clipDuration,\n  length: clipDuration,\n  fit: \"crop\"\n}));\n\nreturn [{\n  json: {\n    timeline: {\n      background: \"#000000\",\n      tracks: [\n        { clips },\n        {\n          clips: [{\n            asset: {\n              type: \"audio\",\n              src: audioUrl,\n              volume: 1\n            },\n            start: 0,\n            length: audioDuration\n          }]\n        }\n      ]\n    },\n    output: {\n      format: \"mp4\",\n      size: { width: 1080, height: 1920 }\n    }\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1088,
+        2192
+      ],
+      "id": "7f2c5644-e7f3-401a-8b1f-4575cabd3280",
+      "name": "prepare timeline"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.shotstack.io/stage/render",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "{{$env.SHOTSTACK_API_KEY}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "timeline",
+              "value": "={{$json.timeline}}"
+            },
+            {
+              "name": "output",
+              "value": "={{$json.output}}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1280,
+        2160
+      ],
+      "id": "d12f6916-b7bf-4749-9ace-ca1d8d446f98",
+      "name": "render video"
+    },
+    {
+      "parameters": {
+        "url": "=https://api.shotstack.io/stage/render/{{$json.response.id}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-api-key",
+              "value": "{{$env.SHOTSTACK_API_KEY}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1648,
+        2240
+      ],
+      "id": "09e6fc3b-8a01-4870-8bc9-8c7d3e5708bf",
+      "name": "check render status"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://tmpfiles.org/api/v1/upload",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "data"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        -352,
+        2176
+      ],
+      "id": "d6fe4934-8a15-4dd9-972f-bc9e976b3aeb",
+      "name": "upload audio"
+    },
+    {
+      "parameters": {
+        "amount": 60
+      },
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1456,
+        2240
+      ],
+      "id": "0b6621a2-0e85-496f-ac66-0739509a800e",
+      "name": "Wait",
+      "webhookId": "f1222417-8237-40de-9ab0-1d5cd2e6e644"
+    },
+    {
+      "parameters": {
+        "resource": "video",
+        "operation": "upload",
+        "title": "={{$('parse script').first().json.hook}}",
+        "regionCode": "IN",
+        "categoryId": "=22",
+        "options": {
+          "description": "={{ $('parse script').first().json.script }}\n\n{{ $('parse script').first().json.cta }}\n\n{{ $('set  hashtag node').first().json.hashtags }}"
+        }
+      },
+      "type": "n8n-nodes-base.youTube",
+      "typeVersion": 1,
+      "position": [
+        2064,
+        2176
+      ],
+      "id": "d8937e25-888b-47ee-89e4-d514c29f71ee",
+      "name": "Upload a video",
+      "credentials": {
+        "youTubeOAuth2Api": {
+          "id": "ZCqULuny3Pq42ZOc",
+          "name": "YouTube account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.response.url }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        1856,
+        2176
+      ],
+      "id": "ea1f030d-0744-4efb-b5c6-493206d9ab83",
+      "name": "download video"
+    },
+    {
+      "parameters": {
+        "jsCode": "const data = $getWorkflowStaticData('global');\n\nif (!data.usedTopics) {\n  data.usedTopics = [];\n}\n\nconst newItems = [];\n\nfor (const item of $input.all()) {\n  const topic = item.json.topic;\n\n  if (!data.usedTopics.includes(topic)) {\n    data.usedTopics.push(topic);\n    newItems.push(item);\n  }\n}\n\nif (newItems.length === 0) {\n  return $input.all();\n}\n\nreturn newItems;"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1280,
+        2032
+      ],
+      "id": "f5727ca6-91e4-47e5-afa3-e92612100472",
+      "name": "check duplicate topic",
+      "alwaysOutputData": true,
+      "retryOnFail": true
+    },
+    {
+      "parameters": {
+        "url": "https://api.pexels.com/videos/search",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "=query = {{$json.visual_prompt.split(\" \").slice(0,4).join(\" \")}}"
+            },
+            {
+              "name": "orientation",
+              "value": "portrait"
+            },
+            {
+              "name": "per_page",
+              "value": "6"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "{{$env.PEXELS_API_KEY}}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        688,
+        2528
+      ],
+      "id": "b7567889-ab8d-42c7-bdbc-00bd31a8b1cc",
+      "name": "Fetch scene video"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 9
+            },
+            {
+              "triggerAtHour": 15
+            },
+            {
+              "triggerAtHour": 21
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        -2576,
+        2240
+      ],
+      "id": "06ef2457-3ae8-4f93-8ee0-339b89c739cd",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "url": "https://news.google.com/rss/search?q=world&hl=en-IN&gl=IN&ceid=IN:en&num=10",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.2,
+      "position": [
+        -2160,
+        2224
+      ],
+      "id": "71490c37-72ec-4fd2-8b4d-c7e7fbacdd0d",
+      "name": "RSS Read1"
+    },
+    {
+      "parameters": {
+        "url": "https://news.google.com/rss/search?q=AI&hl=en-IN&gl=IN&ceid=IN:en&num=10",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.2,
+      "position": [
+        -2144,
+        2448
+      ],
+      "id": "c2776968-8941-45d3-898f-feebd5a24d6a",
+      "name": "RSS Read2"
+    },
+    {
+      "parameters": {
+        "numberInputs": 3
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        -1824,
+        2160
+      ],
+      "id": "d0e44ede-124b-442c-a8d3-d9b92604c023",
+      "name": "Merge"
+    },
+    {
+      "parameters": {
+        "url": "https://news.google.com/rss/search?q=AI&hl=en-IN&gl=IN&ceid=IN:en",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.rssFeedRead",
+      "typeVersion": 1.2,
+      "position": [
+        -2160,
+        2000
+      ],
+      "id": "ed80c663-667c-46ba-8cdd-4d93d2d60708",
+      "name": "RSS Read"
+    },
+    {
+      "parameters": {
+        "jsCode": "const scored = items.map(item => {\n  const title = (item.json.title || \"\").toLowerCase();\n\n  let score = 0;\n\n  if (title.includes(\"ai\")) score += 5;\n  if (title.includes(\"openai\")) score += 5;\n  if (title.includes(\"elon\")) score += 5;\n  if (title.includes(\"tesla\")) score += 4;\n  if (title.includes(\"google\")) score += 4;\n  if (title.includes(\"apple\")) score += 4;\n  if (title.includes(\"ban\")) score += 3;\n  if (title.includes(\"leak\")) score += 3;\n  if (title.includes(\"war\")) score += 3;\n  if (title.includes(\"billion\")) score += 3;\n  if (title.includes(\"startup\")) score += 2;\n  if (title.includes(\"launch\")) score += 2;\n\n  return {\n    json: {\n      title: item.json.title,\n      score\n    }\n  };\n});\n\nscored.sort((a, b) => b.json.score - a.json.score);\nreturn [scored[0]];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1584,
+        2176
+      ],
+      "id": "7bfdea36-c0d7-49c0-87a8-68e8e51f74ce",
+      "name": "get trending topic"
+    },
+    {
+      "parameters": {
+        "amount": 30
+      },
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1792,
+        2480
+      ],
+      "id": "36b78ba5-b1a5-48ee-9431-054343173c37",
+      "name": "Wait1",
+      "webhookId": "f1222417-8237-40de-9ab0-1d5cd2e6e644"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer {{$env.GROQ_API_KEY}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"llama-3.1-8b-instant\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You are an AI that creates viral YouTube Shorts scripts about technology. You must return ONLY valid JSON. Do not include explanations, markdown, or extra text.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Create a 30-second YouTube Shorts script about this topic:\\n\\n{{$json.topic}}\\n\\nRules:\\n- Hook in first 2 seconds\\n- Simple sentences\\n- Fast paced\\n- Include one surprising tech fact\\n- End with a question to increase engagement\\n\\nReturn ONLY this JSON format:\\n{\\\"hook\\\":\\\"\\\",\\\"script\\\":\\\"\\\",\\\"cta\\\":\\\"\\\"}\"\n    }\n  ],\n  \"temperature\": 0.7,\n  \"max_tokens\": 300\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        -944,
+        2224
+      ],
+      "id": "58a06114-a118-4bd4-8805-97d0191a6596",
+      "name": "script"
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst script = $node[\"parse script\"].json.script || \"\";\nconst topic = $node[\"parse script\"].json.topic || \"\";\n\nconst sentences = script.split(/[.!?]\\s+/);\nconst chunks = [];\n\nfor (let i = 0; i < sentences.length; i += 2) {\n  const chunk = sentences.slice(i, i + 2).join(\". \").trim();\n  if (chunk.length > 10) {\n    chunks.push(chunk);\n  }\n}\n\nreturn chunks.map((chunk, i) => ({\n  json: {\n    scene: topic + \". \" + chunk,\n    index: i\n  }\n}));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        64,
+        2176
+      ],
+      "id": "2ce3dd29-75aa-40af-b7e3-9a47e134401a",
+      "name": "create scenes"
+    },
+    {
+      "parameters": {
+        "jsCode": "const binary = $('generate voice').first().binary.data;\n\nconst sizeKB = parseFloat(binary.fileSize?.replace(' KB','')) || 0;\nconst duration = sizeKB / 16;\n\nreturn [{\n  json: { duration }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        400,
+        2848
+      ],
+      "id": "fb2bb062-8eeb-4fe6-ac1c-772f15b7ec2a",
+      "name": "get duration"
+    },
+    {
+      "parameters": {
+        "url": "https://api.voicerss.org/",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "key",
+              "value": "{{$env.VOICERSS_API_KEY}}"
+            },
+            {
+              "name": "src",
+              "value": "={{$json.hook + \" \" + $json.script + \"... ... \" + $json.cta}}"
+            },
+            {
+              "name": "hl",
+              "value": "en-us"
+            },
+            {
+              "name": "v",
+              "value": "Amy"
+            },
+            {
+              "name": "c",
+              "value": "MP3"
+            },
+            {
+              "name": "f",
+              "value": "48khz_16bit_stereo"
+            },
+            {
+              "name": "r",
+              "value": "-1"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        -448,
+        2512
+      ],
+      "id": "5454c649-f1b9-4d12-a65a-d4172e685352",
+      "name": "generate voice"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        992,
+        2480
+      ],
+      "id": "192f8b95-297f-4c58-9532-5e3af98160d7",
+      "name": "Merge1"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer {{$env.GROQ_API_KEY}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"llama-3.1-8b-instant\",\n  \"messages\": [\n    {\n      \"role\": \"system\",\n      \"content\": \"You generate viral YouTube Shorts hashtags. Return ONLY hashtags separated by space. No explanation.\"\n    },\n    {\n      \"role\": \"user\",\n      \"content\": \"Generate 5 viral YouTube Shorts hashtags for this content:\\n\\nTopic: {{$json.topic}}\\nHook: {{$json.hook}}\\nScript: {{$json.script}}\\n\\nRules:\\n- Only 5 hashtags\\n- Include #Shorts\\n- Mix trending + niche\\n- No commas\\n- Output only hashtags\"\n    }\n  ],\n  \"temperature\": 0.7,\n  \"max_tokens\": 50\n}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        -1088,
+        2704
+      ],
+      "id": "0b742581-47f7-4d9d-aa95-5541ffa29f9a",
+      "name": "Hashtag node"
+    },
+    {
+      "parameters": {
+        "jsCode": "const tags = $json.choices[0].message.content\n  .replace(/\\n/g, ' ')\n  .split(' ')\n  .filter(tag => tag.startsWith('#'))\n  .slice(0, 5)\n  .join(' ');\n\nreturn [\n  {\n    json: {\n      ...$json,\n      hashtags: tags\n    }\n  }\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -848,
+        2704
+      ],
+      "id": "ba3e08d3-134a-412d-830f-c96dcf7cda1c",
+      "name": "set  hashtag node"
+    },
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        -624,
+        2480
+      ],
+      "id": "b2997d13-1680-481a-9354-b294fdf5d06e",
+      "name": "Merge2"
+    }
+  ],
+  "pinData": {
+    "Schedule Trigger": [
+      {
+        "json": {
+          "timestamp": "2026-03-19T09:00:12.008+05:30",
+          "Readable date": "March 19th 2026, 9:00:12 am",
+          "Readable time": "9:00:12 am",
+          "Day of week": "Thursday",
+          "Year": "2026",
+          "Month": "March",
+          "Day of month": "19",
+          "Hour": "09",
+          "Minute": "00",
+          "Second": "12",
+          "Timezone": "Asia/Calcutta (UTC+05:30)"
+        },
+        "pairedItem": {
+          "item": 0
+        }
+      }
+    ]
+  },
+  "connections": {
+    "Extract Topic": {
+      "main": [[{ "node": "check duplicate topic", "type": "main", "index": 0 }]]
+    },
+    "clean topic": {
+      "main": [[{ "node": "script", "type": "main", "index": 0 }]]
+    },
+    "parse script": {
+      "main": [[
+        { "node": "Hashtag node", "type": "main", "index": 0 },
+        { "node": "Merge2", "type": "main", "index": 0 }
+      ]]
+    },
+    "generate visual prompts": {
+      "main": [[{ "node": "extract visual prompt", "type": "main", "index": 0 }]]
+    },
+    "extract visual prompt": {
+      "main": [[{ "node": "Fetch scene video", "type": "main", "index": 0 }]]
+    },
+    "extract video": {
+      "main": [[{ "node": "Merge1", "type": "main", "index": 0 }]]
+    },
+    "prepare timeline": {
+      "main": [[{ "node": "render video", "type": "main", "index": 0 }]]
+    },
+    "render video": {
+      "main": [[{ "node": "Wait", "type": "main", "index": 0 }]]
+    },
+    "check render status": {
+      "main": [[{ "node": "Wait1", "type": "main", "index": 0 }]]
+    },
+    "upload audio": {
+      "main": [[{ "node": "create scenes", "type": "main", "index": 0 }]]
+    },
+    "Wait": {
+      "main": [[{ "node": "check render status", "type": "main", "index": 0 }]]
+    },
+    "download video": {
+      "main": [[{ "node": "Upload a video", "type": "main", "index": 0 }]]
+    },
+    "check duplicate topic": {
+      "main": [[{ "node": "clean topic", "type": "main", "index": 0 }]]
+    },
+    "Fetch scene video": {
+      "main": [[{ "node": "extract video", "type": "main", "index": 0 }]]
+    },
+    "Schedule Trigger": {
+      "main": [[
+        { "node": "RSS Read", "type": "main", "index": 0 },
+        { "node": "RSS Read2", "type": "main", "index": 0 },
+        { "node": "RSS Read1", "type": "main", "index": 0 }
+      ]]
+    },
+    "RSS Read1": {
+      "main": [[{ "node": "Merge", "type": "main", "index": 1 }]]
+    },
+    "RSS Read": {
+      "main": [[{ "node": "Merge", "type": "main", "index": 0 }]]
+    },
+    "RSS Read2": {
+      "main": [[{ "node": "Merge", "type": "main", "index": 2 }]]
+    },
+    "Merge": {
+      "main": [[{ "node": "get trending topic", "type": "main", "index": 0 }]]
+    },
+    "get trending topic": {
+      "main": [[{ "node": "Extract Topic", "type": "main", "index": 0 }]]
+    },
+    "Wait1": {
+      "main": [[{ "node": "download video", "type": "main", "index": 0 }]]
+    },
+    "script": {
+      "main": [[{ "node": "parse script", "type": "main", "index": 0 }]]
+    },
+    "create scenes": {
+      "main": [[{ "node": "generate visual prompts", "type": "main", "index": 0 }]]
+    },
+    "get duration": {
+      "main": [[{ "node": "Merge1", "type": "main", "index": 1 }]]
+    },
+    "generate voice": {
+      "main": [[
+        { "node": "upload audio", "type": "main", "index": 0 },
+        { "node": "get duration", "type": "main", "index": 0 }
+      ]]
+    },
+    "Merge1": {
+      "main": [[{ "node": "prepare timeline", "type": "main", "index": 0 }]]
+    },
+    "Hashtag node": {
+      "main": [[{ "node": "set  hashtag node", "type": "main", "index": 0 }]]
+    },
+    "set  hashtag node": {
+      "main": [[{ "node": "Merge2", "type": "main", "index": 1 }]]
+    },
+    "Merge2": {
+      "main": [[{ "node": "generate voice", "type": "main", "index": 0 }]]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": true,
+    "timeSavedMode": "fixed",
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "versionId": "21f33aa9-079e-4f87-b6a1-3f59dd74c24e",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "dab0bf46e91c2d8efb9792a1f0f306b585ab3791a0564ad15158574e10b3fe53"
+  },
+  "id": "PN9oRecyxLNHazlX",
+  "tags": []
+}
