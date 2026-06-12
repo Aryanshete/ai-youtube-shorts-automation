@@ -2,6 +2,7 @@
 
 ## Workflow Pipeline
 
+```text
 Google News RSS Feeds
 ↓
 Trending Topic Scoring
@@ -37,6 +38,7 @@ Render Polling
 Video Download
 ↓
 Automated YouTube Upload
+```
 
 ---
 
